@@ -13,7 +13,7 @@ import { toPiExposure } from "../config/exposure.ts";
 import type { McpExposure } from "../config/exposure.ts";
 import type { CallOptions, ToolArguments } from "../connection/connection.ts";
 import { writeOutputFile } from "../output-files.ts";
-import { toolResultContent } from "./content.ts";
+import { READ_MCP_RESOURCE_TOOL, toolResultContent } from "./content.ts";
 import { asJsonValue } from "./json.ts";
 import { mcpToolRenderers } from "./render.ts";
 
@@ -144,7 +144,12 @@ export const convertResult = async (
     server,
     tool,
     result,
-    { readableResources, saveOutput: writeOutputFile }
+    {
+      ...(readableResources
+        ? { readResourceTool: READ_MCP_RESOURCE_TOOL }
+        : {}),
+      saveOutput: writeOutputFile,
+    }
   );
 
   const isError = result.isError === true;

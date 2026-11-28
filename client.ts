@@ -25,8 +25,10 @@ export { SignInRequiredError } from "./oauth/errors.ts";
 
 export type { OAuthChallenge } from "./oauth/errors.ts";
 
-export { toModelContent, toolResultContent } from "./tools/content.ts";
+export { toolResultContent } from "./tools/content.ts";
 
-export type { ContentOptions, ModelContent } from "./tools/content.ts";
-
-export type { LimitedMcpContent, McpOutputSaver } from "@earendil-works/pi-mcp";
+export type {
+  LimitedMcpContent,
+  McpModelContentOptions,
+  McpOutputSaver,
+} from "@earendil-works/pi-mcp";
