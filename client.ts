@@ -27,6 +27,15 @@ export type { OAuthChallenge } from "./oauth/errors.ts";
 
 export { toolResultContent } from "./tools/content.ts";
 
+// Pi's naming of MCP tools and namespaces and its input-schema defaults, so a host names and shapes
+// tools as pi does without depending on pi-mcp itself.
+export {
+  createMcpToolName,
+  mcpNamespace,
+  mcpServerSummary,
+  normalizeMcpInputSchema,
+} from "@earendil-works/pi-mcp";
+
 export type {
   LimitedMcpContent,
   McpModelContentOptions,
