@@ -3,7 +3,7 @@ import type {
   AgentToolResult,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { limitMcpContent } from "@earendil-works/pi-mcp";
+import { limitMcpContent, toMcpModelContent } from "@earendil-works/pi-mcp";
 import type {
   ContentBlock,
   ListResourcesResult,
@@ -18,9 +18,9 @@ import type { McpExposure } from "../config/exposure.ts";
 import type { CallOptions } from "../connection/connection.ts";
 import { errorMessage } from "../connection/errors.ts";
 import { writeOutputFile } from "../output-files.ts";
-import { READ_MCP_RESOURCE_TOOL, toModelContent } from "./content.ts";
+import { READ_MCP_RESOURCE_TOOL } from "./content.ts";
 import type { McpToolDetails } from "./definition.ts";
-import { asJsonValue } from "./json.ts";
+import { asJsonValue, asPiContent } from "./json.ts";
 
 export { READ_MCP_RESOURCE_TOOL } from "./content.ts";
 
@@ -423,9 +423,11 @@ export const createResourceToolDefinitions = (options: {
         { type: "resource" as const, resource: contents },
       ]);
 
-      const converted = await toModelContent(server.name, blocks, {
-        saveOutput: writeOutputFile,
-      });
+      const converted = await toMcpModelContent(
+        server.name,
+        { content: asPiContent(blocks) },
+        { saveOutput: writeOutputFile }
+      );
 
       const { content, fullOutputPath } = await limitMcpContent(
         converted.length > 0
