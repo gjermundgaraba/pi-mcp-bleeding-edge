@@ -1,6 +1,7 @@
 import {
   extractWWWAuthenticateParams,
   OAuthError,
+  OAuthErrorCode,
   refreshAuthorization,
 } from "@modelcontextprotocol/client";
 import type {
@@ -15,6 +16,12 @@ import { RefreshLockBusyError, storedTokens } from "./store.ts";
 import type { StoredServerAuth, StoredTokens } from "./store.ts";
 
 const EXPIRY_SKEW_MS = 30_000;
+
+/** Token endpoint errors that a later refresh with the same grant may get past (RFC 6749 §5.2 and §4.1.2.1). */
+const TRY_LATER = new Set<string>([
+  OAuthErrorCode.ServerError,
+  OAuthErrorCode.TemporarilyUnavailable,
+]);
 
 /**
  * Credentials of a connection to a server that signs in with OAuth. Connections never start a
@@ -111,7 +118,7 @@ export const createOAuthConnectionAuth = (options: {
           : { resource: discovery.resourceMetadata.resource }),
       });
     } catch (error) {
-      if (error instanceof OAuthError) {
+      if (error instanceof OAuthError && !TRY_LATER.has(error.code)) {
         throw new SignInRequiredError(challenge, { cause: error });
       }
 
