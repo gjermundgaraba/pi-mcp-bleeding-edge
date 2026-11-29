@@ -16,6 +16,8 @@ export interface OAuthFixture {
   /** Reject every access token issued so far, as if they expired. */
   readonly expireAccessTokens: () => void;
   readonly tokenRequests: () => readonly string[];
+  /** Answer refreshes with 503 `temporarily_unavailable` until called with false. */
+  readonly refreshUnavailable: (unavailable: boolean) => void;
   /** Answer calls of the tool `name` with 403 insufficient_scope for `scope`. */
   readonly requireScope: (name: string, scope: string) => void;
   /** Hold calls of the tool `name` until `release`; `arrived` resolves when the first one does. */
@@ -89,6 +91,7 @@ export const startOAuthServer = async (): Promise<OAuthFixture> => {
   >();
 
   let base = "";
+  let refreshUnavailable = false;
 
   const issue = () => {
     const access = randomUUID();
@@ -180,6 +183,12 @@ export const startOAuthServer = async (): Promise<OAuthFixture> => {
         const grant = body.get("grant_type") ?? "";
 
         tokenRequests.push(grant);
+
+        if (grant === "refresh_token" && refreshUnavailable) {
+          json(response, 503, { error: "temporarily_unavailable" });
+
+          return;
+        }
 
         if (
           grant === "refresh_token" &&
@@ -284,6 +293,9 @@ export const startOAuthServer = async (): Promise<OAuthFixture> => {
       valid.clear();
     },
     tokenRequests: () => [...tokenRequests],
+    refreshUnavailable: (unavailable) => {
+      refreshUnavailable = unavailable;
+    },
     requireScope: (name, scope) => {
       requiredScopes.set(name, scope);
     },

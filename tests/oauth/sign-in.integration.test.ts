@@ -133,6 +133,37 @@ describe("OAuth sign-in", () => {
     expect(auth.storedTokens(entry)).not.toBe(before);
   });
 
+  it("keeps the sign-in when the authorization server is briefly unavailable", async () => {
+    const { auth, connection, entry, oauth } = await setUp();
+
+    await connection.getClient().catch(() => undefined);
+    await auth.signIn(
+      entry,
+      connection.challenge,
+      approvingBrowser(),
+      new AbortController().signal
+    );
+    await connection.reconnect();
+
+    oauth.expireAccessTokens();
+    oauth.refreshUnavailable(true);
+
+    await expect(
+      connection.callTool("echo", { text: "during outage" }, {})
+    ).rejects.not.toThrow(/requires sign-in/u);
+    expect(connection.state).not.toBe("needs-auth");
+
+    oauth.refreshUnavailable(false);
+
+    const result = await connection.callTool(
+      "echo",
+      { text: "after outage" },
+      {}
+    );
+
+    expect(result.content[0]).toMatchObject({ text: "after outage" });
+  });
+
   it("lets calls in flight finish when another call needs a wider scope", async () => {
     const { auth, connection, entry, oauth } = await setUp();
 
