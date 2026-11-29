@@ -5,13 +5,14 @@ import {
 } from "@modelcontextprotocol/client";
 import type {
   AuthProvider,
+  FetchLike,
   OAuthClientInformationMixed,
 } from "@modelcontextprotocol/client";
 
 import { SignInRequiredError } from "./errors.ts";
 import type { OAuthChallenge } from "./errors.ts";
 import { RefreshLockBusyError, storedTokens } from "./store.ts";
-import type { ServerCredentials, StoredTokens } from "./store.ts";
+import type { StoredServerAuth, StoredTokens } from "./store.ts";
 
 const EXPIRY_SKEW_MS = 30_000;
 
@@ -40,27 +41,48 @@ export const challengeOf = (response: Response): OAuthChallenge => {
   return { resourceMetadataUrl: resourceMetadataUrl?.href, scope };
 };
 
+/** Where a connection reads and saves its server's OAuth state, such as {@link ServerCredentials}. */
+export interface ConnectionCredentials {
+  readonly read: () =>
+    | StoredServerAuth
+    | undefined
+    | Promise<StoredServerAuth | undefined>;
+  readonly update: (
+    change: (current: StoredServerAuth) => StoredServerAuth | undefined
+  ) => Promise<void>;
+  /** Run `fn` while no other holder of the same state refreshes its tokens; without it, refreshes take no lock. */
+  readonly withRefreshLock?: <T>(fn: () => Promise<T>) => Promise<T>;
+}
+
 export const createOAuthConnectionAuth = (options: {
-  readonly credentials: ServerCredentials;
+  readonly credentials: ConnectionCredentials;
   /** A configured client, with its secret resolved; undefined for registered and document clients. */
-  readonly configuredClient: () => OAuthClientInformationMixed | undefined;
+  readonly configuredClient?: () => OAuthClientInformationMixed | undefined;
+  /** Makes the refresh requests; the global `fetch` without it. */
+  readonly fetch?: FetchLike | undefined;
 }): OAuthConnectionAuth => {
   const { credentials } = options;
   let challenge: OAuthChallenge | undefined;
   let refreshing: Promise<void> | undefined;
   let lastToken: string | undefined;
 
+  const storedTokensNow = async (): Promise<StoredTokens | undefined> => {
+    const current = await credentials.read();
+
+    return current?.tokens;
+  };
+
   const refreshOnce = async (
     failedToken: string | undefined
   ): Promise<void> => {
-    const current = credentials.read();
+    const current = await credentials.read();
     const tokens = current?.tokens;
 
     if (tokens !== undefined && tokens.access_token !== failedToken) {
       return;
     }
 
-    const client = options.configuredClient() ?? current?.client;
+    const client = options.configuredClient?.() ?? current?.client;
     const discovery = current?.discovery;
 
     const refreshToken = tokens?.refresh_token ?? "";
@@ -80,6 +102,7 @@ export const createOAuthConnectionAuth = (options: {
       refreshed = await refreshAuthorization(discovery.authorizationServerUrl, {
         clientInformation: client,
         refreshToken,
+        ...(options.fetch === undefined ? {} : { fetchFn: options.fetch }),
         ...(discovery.authorizationServerMetadata === undefined
           ? {}
           : { metadata: discovery.authorizationServerMetadata }),
@@ -102,10 +125,11 @@ export const createOAuthConnectionAuth = (options: {
   };
 
   const refresh = async (failedToken: string | undefined): Promise<void> => {
-    refreshing ??= credentials
-      .withRefreshLock(async () => {
-        await refreshOnce(failedToken);
-      })
+    const run = async (): Promise<void> => {
+      await refreshOnce(failedToken);
+    };
+
+    refreshing ??= (credentials.withRefreshLock?.(run) ?? run())
       .catch((error: unknown) => {
         if (!(error instanceof RefreshLockBusyError)) {
           throw error;
@@ -126,7 +150,7 @@ export const createOAuthConnectionAuth = (options: {
       challenge = next;
     },
     async token() {
-      const tokens = credentials.read()?.tokens;
+      const tokens = await storedTokensNow();
 
       if (
         tokens !== undefined &&
@@ -136,7 +160,9 @@ export const createOAuthConnectionAuth = (options: {
         await refresh(tokens.access_token).catch(() => undefined);
       }
 
-      lastToken = credentials.read()?.tokens?.access_token;
+      const refreshed = await storedTokensNow();
+
+      lastToken = refreshed?.access_token;
 
       return lastToken;
     },
@@ -144,7 +170,9 @@ export const createOAuthConnectionAuth = (options: {
       challenge = challengeOf(response);
       await refresh(lastToken);
 
-      if (credentials.read()?.tokens?.access_token === lastToken) {
+      const current = await storedTokensNow();
+
+      if (current?.access_token === lastToken) {
         throw new SignInRequiredError(challenge);
       }
     },
