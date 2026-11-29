@@ -23,6 +23,17 @@ export type { Skill, SkillFile } from "@modelcontextprotocol/client/ext/skills";
 
 export { SignInRequiredError } from "./oauth/errors.ts";
 
+export { createOAuthConnectionAuth } from "./oauth/connection-auth.ts";
+
+export type {
+  ConnectionCredentials,
+  OAuthConnectionAuth,
+} from "./oauth/connection-auth.ts";
+
+export { storedTokens } from "./oauth/store.ts";
+
+export type { StoredServerAuth, StoredTokens } from "./oauth/store.ts";
+
 export type { OAuthChallenge } from "./oauth/errors.ts";
 
 export { toolResultContent } from "./tools/content.ts";
