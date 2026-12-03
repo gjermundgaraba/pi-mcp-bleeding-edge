@@ -9,8 +9,10 @@ Every server entry accepts `protocol`:
 | Value | Behavior |
 | --- | --- |
 | `auto` (default) | Probe with `server/discover`; speak 2026-07-28 when the server offers it, otherwise the 2025 `initialize` handshake. |
-| `modern` | 2026-07-28 only. Servers that do not offer it fail to connect. |
+| `modern`, or pi's `2026-07-28` | 2026-07-28 only. Servers that do not offer it fail to connect. |
 | `legacy` | The 2025 `initialize` handshake, without a probe. |
+
+Pi's built-in support accepts only `auto` and `2026-07-28`, and its `auto` works the other way round: it sends `initialize` first and switches to 2026-07-28 only for servers that reject it, so a server that speaks both stays on its 2025 revision. `modern` and `legacy` make the entry invalid for pi's built-in support and `pi mcp`.
 
 `auto` remembers each server's answer for a day in `<agent dir>/data/mcp-bleeding-edge/protocol.json`, so later connections skip the probe. A remembered 2026-07-28 answer that no longer holds is probed again at once. On stdio the SDK probes on a short-lived second process; a 2025 server that ignores the probe costs up to ten seconds once a day. Set `legacy` for such servers.
 

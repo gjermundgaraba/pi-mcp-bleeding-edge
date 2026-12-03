@@ -37,9 +37,10 @@ const ownFields = z.object({
   exposure: overrideFields.exposure,
   toolExposure: overrideFields.toolExposure,
   protocol: z
-    .enum(["auto", "modern", "legacy"], {
-      error: 'must be "auto", "modern", or "legacy"',
+    .enum(["auto", "modern", "legacy", "2026-07-28"], {
+      error: 'must be "auto", "modern", "legacy", or "2026-07-28"',
     })
+    .transform((value) => (value === "2026-07-28" ? "modern" : value))
     .optional(),
   auth: z
     .object({
@@ -48,7 +49,7 @@ const ownFields = z.object({
     .optional(),
 });
 
-type OwnFields = z.infer<typeof ownFields>;
+type OwnFields = z.output<typeof ownFields>;
 
 const overrideSchema = z.strictObject(overrideFields, {
   error: "an override can only set enabled, exposure, toolExposure",
@@ -63,10 +64,10 @@ export const configFileSchema = z.looseObject({
 });
 
 /** A server started as a local program speaking MCP over stdin and stdout. */
-export type McpStdioServerConfig = StdioFields & OwnFields;
+export type McpStdioServerConfig = Omit<StdioFields, "protocol"> & OwnFields;
 
 /** A server reached over Streamable HTTP. */
-export type McpHttpServerConfig = HttpFields & OwnFields;
+export type McpHttpServerConfig = Omit<HttpFields, "protocol"> & OwnFields;
 
 /** One validated `mcpServers` entry. */
 export type McpServerConfig = McpStdioServerConfig | McpHttpServerConfig;
@@ -129,25 +130,37 @@ export const parseServerConfig = (
   name: string,
   raw: unknown
 ): Parsed<McpServerConfig> => {
-  const shared = validateMcpServerConfig(name, raw, {
-    checkMetadataDocumentCallback,
-  });
+  const entry = entryObject.safeParse(raw);
+  // pi-mcp validates `protocol` as pi's values ("auto", "2026-07-28"); this extension's own
+  // include "modern" and "legacy", so it validates the field itself.
+  const { protocol, ...sharedFields } = entry.success ? entry.data : {};
+
+  const shared = validateMcpServerConfig(
+    name,
+    entry.success ? sharedFields : raw,
+    { checkMetadataDocumentCallback }
+  );
 
   if (shared.kind === "invalid") {
     return { error: shared.error };
   }
 
-  const own = ownFields.safeParse(shared.config);
+  const own = ownFields.safeParse(
+    protocol === undefined ? shared.config : { ...shared.config, protocol }
+  );
 
   if (!own.success) {
     return { error: `server "${name}": ${firstIssue(own.error)}` };
   }
 
   if (shared.kind === "stdio") {
-    return { value: { ...shared.config, ...own.data } };
+    const stdio: Omit<StdioFields, "protocol"> = shared.config;
+
+    return { value: { ...stdio, ...own.data } };
   }
 
-  const url = new URL(shared.config.url);
+  const http: Omit<HttpFields, "protocol"> = shared.config;
+  const url = new URL(http.url);
 
   if (
     own.data.auth !== undefined &&
@@ -159,5 +172,5 @@ export const parseServerConfig = (
     };
   }
 
-  return { value: { ...shared.config, ...own.data } };
+  return { value: { ...http, ...own.data } };
 };

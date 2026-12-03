@@ -25,6 +25,12 @@ describe("parseServerConfig", () => {
         protocol: "modern",
       }).value
     ).toStrictEqual({ url: "https://example.com/mcp", protocol: "modern" });
+    expect(
+      parseServerConfig("docs", {
+        command: "x",
+        protocol: "2026-07-28",
+      }).value
+    ).toStrictEqual({ command: "x", protocol: "modern" });
   });
 
   it("names the field and the server of an invalid entry", () => {
@@ -33,7 +39,9 @@ describe("parseServerConfig", () => {
     ).toBe('server "files": timeout must be a positive number of seconds');
     expect(
       parseServerConfig("files", { command: "x", protocol: "2025" }).error
-    ).toBe('server "files": protocol: must be "auto", "modern", or "legacy"');
+    ).toBe(
+      'server "files": protocol: must be "auto", "modern", "legacy", or "2026-07-28"'
+    );
     expect(parseServerConfig("bad name", { command: "x" }).error).toContain(
       "invalid server name"
     );
