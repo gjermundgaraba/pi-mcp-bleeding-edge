@@ -9,7 +9,7 @@ import type {
   ListResourcesResult,
   ListResourceTemplatesResult,
   ReadResourceResult,
-} from "@modelcontextprotocol/client";
+} from "@earendil-works/pi-mcp";
 import { Type } from "typebox";
 import type { Static, TSchema } from "typebox";
 
@@ -20,7 +20,7 @@ import { errorMessage } from "../connection/errors.ts";
 import { writeOutputFile } from "../output-files.ts";
 import { READ_MCP_RESOURCE_TOOL } from "./content.ts";
 import type { McpToolDetails } from "./definition.ts";
-import { asJsonValue, asPiContent } from "./json.ts";
+import { asJsonValue } from "./json.ts";
 
 export { READ_MCP_RESOURCE_TOOL } from "./content.ts";
 
@@ -425,7 +425,7 @@ export const createResourceToolDefinitions = (options: {
 
       const converted = await toMcpModelContent(
         server.name,
-        { content: asPiContent(blocks) },
+        { content: blocks },
         { saveOutput: writeOutputFile }
       );
 

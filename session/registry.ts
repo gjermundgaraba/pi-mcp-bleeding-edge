@@ -12,9 +12,8 @@ import {
 import type { McpExposure } from "../config/exposure.ts";
 import { loadConfig } from "../config/load.ts";
 import type { ServerEntry } from "../config/load.ts";
-import { isHttpConfig, parseServerConfig } from "../config/schema.ts";
+import { parseServerConfig } from "../config/schema.ts";
 import { ServerConnection } from "../connection/connection.ts";
-import { ProtocolVerdicts } from "../connection/era.ts";
 import { errorMessage } from "../connection/errors.ts";
 import { ServerLog } from "../log.ts";
 import type { McpPaths } from "../paths.ts";
@@ -43,17 +42,6 @@ export interface RegistryOptions {
   readonly onConnectionChange: (connection: ServerConnection) => void;
 }
 
-/** Identifies a server's era verdict: its name and how it is reached. */
-const verdictKey = (entry: ServerEntry): string => {
-  const { config } = entry;
-
-  return JSON.stringify(
-    isHttpConfig(config)
-      ? [entry.name, config.url]
-      : [entry.name, config.command, config.args ?? [], config.cwd ?? ""]
-  );
-};
-
 /**
  * The servers of one session: those of `mcp.json` and of `pi.registerMcpServer()`, with one
  * connection each and their tools in pi. A server in `mcp.json` takes precedence over a registered
@@ -63,7 +51,6 @@ const verdictKey = (entry: ServerEntry): string => {
 export class ServerRegistry {
   private readonly options: RegistryOptions;
   private readonly catalog: ToolCatalog;
-  private readonly verdicts: ProtocolVerdicts;
   private readonly log: ServerLog;
   private readonly listeners = new Set<() => void>();
   private slots: ServerSlot[] = [];
@@ -78,7 +65,6 @@ export class ServerRegistry {
 
   constructor(options: RegistryOptions) {
     this.options = options;
-    this.verdicts = new ProtocolVerdicts(options.paths.protocolVerdicts);
     this.log = new ServerLog(options.paths.log);
     this.catalog = new ToolCatalog(options.pi, {
       caller: async (server, tool) => await this.caller(server, tool),
@@ -339,7 +325,6 @@ export class ServerRegistry {
       clientInfo: { name: "pi", version: VERSION },
       cwd: this.cwd,
       auth: this.options.auth.connectionAuth(slot.entry),
-      verdicts: { store: this.verdicts, key: verdictKey(slot.entry) },
       log: this.log,
       onTools: (current) => {
         if (isCurrent(current)) {

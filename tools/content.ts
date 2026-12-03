@@ -2,10 +2,8 @@ import { limitMcpContent, toMcpModelContent } from "@earendil-works/pi-mcp";
 import type {
   LimitedMcpContent,
   McpModelContentOptions,
+  CallToolResult,
 } from "@earendil-works/pi-mcp";
-import type { CallToolResult } from "@modelcontextprotocol/client";
-
-import { asPiContent } from "./json.ts";
 
 /** The tool that reads resources named by resource links. */
 export const READ_MCP_RESOURCE_TOOL = "read_mcp_resource";
@@ -24,7 +22,7 @@ export const toolResultContent = async (
   const converted = await toMcpModelContent(
     server,
     {
-      content: asPiContent(result.content),
+      content: result.content,
       structuredContent: result.structuredContent,
     },
     options

@@ -3,56 +3,71 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 import {
-  Client,
-  METHOD_NOT_FOUND,
-  ProtocolError,
-} from "@modelcontextprotocol/client";
+  JSON_RPC_ERROR_CODES,
+  McpClient,
+  McpError,
+  McpInitializeRejectedError,
+  McpTimeoutError,
+  STATELESS_PROTOCOL_VERSION,
+} from "@earendil-works/pi-mcp";
 import type {
   AuthProvider,
-  CallToolRequestParams,
   CallToolResult,
-  FetchLike,
   Implementation,
   ListResourcesResult,
   ListResourceTemplatesResult,
-  McpSubscription,
-  OAuthClientProvider,
-  PriorDiscovery,
-  Progress,
-  ProtocolEra,
+  McpFetch,
+  McpProtocolMode,
+  McpRequestOptions,
+  ProgressNotification,
   ReadResourceResult,
-  RequestOptions,
   Tool,
-} from "@modelcontextprotocol/client";
-import {
-  SkillsClient,
-  SkillVerificationError,
-} from "@modelcontextprotocol/client/ext/skills";
-import type { Skill, SkillFile } from "@modelcontextprotocol/client/ext/skills";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+} from "@earendil-works/pi-mcp";
+import { adaptOAuthProvider } from "@earendil-works/pi-mcp/oauth";
+import type { OAuthClientProvider } from "@earendil-works/pi-mcp/oauth";
 
 import type { ServerEntry } from "../config/load.ts";
 import { isHttpConfig } from "../config/schema.ts";
 import type { ServerLog } from "../log.ts";
 import type { OAuthConnectionAuth } from "../oauth/connection-auth.ts";
 import type { OAuthChallenge } from "../oauth/errors.ts";
-import { versionNegotiation } from "./era.ts";
-import type { ProtocolVerdicts } from "./era.ts";
 import {
   errorMessage,
   isSessionExpired,
   isTransientError,
   signInChallenge,
 } from "./errors.ts";
+import {
+  getSkill,
+  listSkills,
+  readSkillFile,
+  SkillVerificationError,
+} from "./skills.ts";
+import type { Skill, SkillFile } from "./skills.ts";
 import { createTransport } from "./transport.ts";
+
+/** The 2026-07-28 revision, the first of the stateless era. */
+export const MODERN_PROTOCOL_VERSION = STATELESS_PROTOCOL_VERSION;
 
 const DEFAULT_TIMEOUT_SECONDS = 60;
 const STDERR_TAIL_CHARS = 2000;
 const CONNECT_RETRY_DELAYS_MS = [250, 1000];
+
+/**
+ * Delays before reopening the tool change subscription of a 2026-07-28 server after it ended, by
+ * the number of ends in a row. A subscription open longer than the last delay resets the count;
+ * after the last delay, the connection counts as dropped.
+ */
 const RELISTEN_DELAYS_MS = [1000, 5000, 30_000];
 
+/** Bounds connecting to a stdio server started again after it rejected `initialize`. */
+const RESTART_CONNECT_TIMEOUT_MS = 10_000;
+
 /** Arguments of a tool call. */
-export type ToolArguments = NonNullable<CallToolRequestParams["arguments"]>;
+export type ToolArguments = Record<string, unknown>;
+
+/** The stateless 2026-07-28 era, or the 2025 era of `initialize` and sessions. */
+export type ProtocolEra = "modern" | "legacy";
 
 /**
  * - `disconnected`: the connection dropped, for example the stdio server exited; the next call reconnects.
@@ -71,7 +86,7 @@ export type ServerTarget = Pick<ServerEntry, "name" | "config">;
 
 /** How a connection authenticates, when it does. */
 export interface ConnectionAuth {
-  /** Sends credentials; an `OAuthClientProvider` lets the SDK refresh its tokens. */
+  /** Sends credentials; an `OAuthClientProvider` runs pi-mcp's OAuth flow when the server rejects them. */
   readonly provider: AuthProvider | OAuthClientProvider;
   /** Set for servers that sign in with OAuth through this extension. */
   readonly oauth?: OAuthConnectionAuth | undefined;
@@ -82,7 +97,7 @@ export interface ConnectionAuth {
 /** Options of a request to a server. */
 export interface CallOptions {
   readonly signal?: AbortSignal | undefined;
-  readonly onProgress?: ((progress: Progress) => void) | undefined;
+  readonly onProgress?: ((progress: ProgressNotification) => void) | undefined;
 }
 
 export interface ConnectionOptions {
@@ -93,11 +108,7 @@ export interface ConnectionOptions {
   readonly cwd?: string | undefined;
   readonly auth: ConnectionAuth | undefined;
   /** Makes the HTTP requests of `url` servers; the global `fetch` without it. */
-  readonly fetch?: FetchLike | undefined;
-  /** Where the server's protocol era is remembered, under `key`. Without it every connect probes. */
-  readonly verdicts?:
-    | { readonly store: ProtocolVerdicts; readonly key: string }
-    | undefined;
+  readonly fetch?: McpFetch | undefined;
   readonly log: ServerLog | undefined;
   /** Called when the server's tools were listed, at connect and after it announced a change. */
   readonly onTools?: ((connection: ServerConnection) => void) | undefined;
@@ -113,13 +124,23 @@ const hasChallengeDetails = (challenge: OAuthChallenge): boolean =>
   (challenge.scope ?? "") !== "" ||
   (challenge.resourceMetadataUrl ?? "") !== "";
 
-const pageParams = (cursor: string | undefined): { cursor?: string } =>
-  cursor === undefined ? {} : { cursor };
+const authProvider = (
+  provider: AuthProvider | OAuthClientProvider
+): AuthProvider =>
+  "token" in provider ? provider : adaptOAuthProvider(provider);
+
+const isMethodNotFound = (error: unknown): boolean =>
+  error instanceof McpError &&
+  error.code === JSON_RPC_ERROR_CODES.methodNotFound;
 
 /**
- * One configured server, on the official SDK client. The protocol era is negotiated at connect
- * (`protocol` in the config) and remembered in `verdicts`. A dropped connection reconnects on the
- * next call; on the 2026-07-28 era a dropped subscription stream is opened again.
+ * One configured server, on pi-mcp's `McpClient`. Every connection starts with `initialize`, and
+ * speaks 2026-07-28 to servers that reject it or when the config pins `protocol: "modern"`. A dropped
+ * connection reconnects on the next call; on the 2026-07-28 era a dropped subscription stream is
+ * opened again.
+ *
+ * Its reconnects follow pi's `McpServerConnection` (packages/coding-agent/src/extensions/mcp/runtime.ts,
+ * MIT, Earendil Works).
  */
 export class ServerConnection {
   readonly entry: ServerTarget;
@@ -128,23 +149,23 @@ export class ServerConnection {
   tools: Tool[] = [];
   /**
    * The server's skills (the MCP Skills extension, SEP-2640), listed with the tools; none when the
-   * server does not declare the extension. Entries the SDK finds invalid are left out.
+   * server does not declare the extension. Invalid entries are left out.
    */
   skills: Skill[] = [];
   /** Whether the server offers resources. They are listed on demand, since listing can take long. */
   hasResources = false;
   /** The server's instructions, describing its tools as a group. */
   instructions: string | undefined;
-  era: ProtocolEra | undefined;
   protocolVersion: string | undefined;
-  private client: Client | undefined;
-  private opening: Promise<Client> | undefined;
+  private client: McpClient | undefined;
+  private opening: Promise<McpClient> | undefined;
   private reconnecting: Promise<void> | undefined;
   /** The number of requests each client has in flight. */
-  private readonly inFlight = new Map<Client, number>();
+  private readonly inFlight = new Map<McpClient, number>();
   /** Retired clients whose transports are closing. */
   private readonly closing = new Set<Promise<void>>();
   private readonly shutdown = new AbortController();
+  private readonly auth: AuthProvider | undefined;
   private stderrTail = "";
   private skillListings = 0;
   private readonly options: ConnectionOptions;
@@ -152,6 +173,10 @@ export class ServerConnection {
   constructor(options: ConnectionOptions) {
     this.options = options;
     this.entry = options.entry;
+    this.auth =
+      options.auth === undefined
+        ? undefined
+        : authProvider(options.auth.provider);
   }
 
   get name(): string {
@@ -160,6 +185,16 @@ export class ServerConnection {
 
   get timeoutMs(): number {
     return (this.entry.config.timeout ?? DEFAULT_TIMEOUT_SECONDS) * 1000;
+  }
+
+  get era(): ProtocolEra | undefined {
+    if (this.protocolVersion === undefined) {
+      return undefined;
+    }
+
+    return this.protocolVersion === MODERN_PROTOCOL_VERSION
+      ? "modern"
+      : "legacy";
   }
 
   /** The server URL when the server signs in with OAuth. */
@@ -194,7 +229,7 @@ export class ServerConnection {
     }
   }
 
-  async getClient(): Promise<Client> {
+  async getClient(): Promise<McpClient> {
     if (this.closed) {
       throw new Error(`MCP server "${this.name}" is shut down`);
     }
@@ -274,16 +309,7 @@ export class ServerConnection {
   ): Promise<CallToolResult> {
     return await this.withClient(
       async (client) =>
-        await client.callTool(
-          { name, arguments: args },
-          {
-            ...this.requestOptions(options),
-            resetTimeoutOnProgress: true,
-            ...(options.onProgress === undefined
-              ? {}
-              : { onprogress: options.onProgress }),
-          }
-        )
+        await client.callTool(name, args, this.requestOptions(options))
     );
   }
 
@@ -293,26 +319,23 @@ export class ServerConnection {
   ): Promise<ReadResourceResult> {
     return await this.withClient(
       async (client) =>
-        await client.readResource({ uri }, this.requestOptions(options)),
+        await client.readResource(uri, this.requestOptions(options)),
       true
     );
   }
 
-  /**
-   * One page of the server's resources. The SDK's `listResources()` walks every page unless given a
-   * cursor, so the first page is requested directly.
-   */
+  /** One page of the server's resources. */
   async listResources(
     cursor: string | undefined,
     options: CallOptions
   ): Promise<ListResourcesResult> {
     return await this.withClient(async (client) => {
-      if (client.getServerCapabilities()?.resources === undefined) {
+      if (client.serverCapabilities?.resources === undefined) {
         return { resources: [] };
       }
 
-      return await client.request(
-        { method: "resources/list", params: pageParams(cursor) },
+      return await client.listResourcesPage(
+        cursor,
         this.requestOptions(options)
       );
     }, true);
@@ -324,17 +347,17 @@ export class ServerConnection {
     options: CallOptions
   ): Promise<ListResourceTemplatesResult> {
     return await this.withClient(async (client) => {
-      if (client.getServerCapabilities()?.resources === undefined) {
+      if (client.serverCapabilities?.resources === undefined) {
         return { resourceTemplates: [] };
       }
 
       try {
-        return await client.request(
-          { method: "resources/templates/list", params: pageParams(cursor) },
+        return await client.listResourceTemplatesPage(
+          cursor,
           this.requestOptions(options)
         );
       } catch (error) {
-        if (error instanceof ProtocolError && error.code === METHOD_NOT_FOUND) {
+        if (isMethodNotFound(error)) {
           return { resourceTemplates: [] };
         }
 
@@ -354,29 +377,31 @@ export class ServerConnection {
     options: CallOptions = {}
   ): Promise<SkillFile> {
     return await this.withClient(async (client) => {
-      const skills = new SkillsClient(client);
       const request = this.requestOptions(options);
 
       try {
-        return await skills.read(entry, ref, request);
+        return await readSkillFile(client, entry, ref, request);
       } catch (error) {
         if (!(error instanceof SkillVerificationError)) {
           throw error;
         }
       }
 
-      const { skill } = await skills.get(entry.uri, request);
+      const skill = await getSkill(client, entry.uri, request);
 
       this.skillRefreshed(client, skill);
 
-      return await skills.read(skill, ref, request);
+      return await readSkillFile(client, skill, ref, request);
     }, true);
   }
 
-  private requestOptions(options: CallOptions): RequestOptions {
+  private requestOptions(options: CallOptions): McpRequestOptions {
     return {
-      timeout: this.timeoutMs,
+      timeoutMs: this.timeoutMs,
       ...(options.signal === undefined ? {} : { signal: options.signal }),
+      ...(options.onProgress === undefined
+        ? {}
+        : { onProgress: options.onProgress }),
     };
   }
 
@@ -385,7 +410,7 @@ export class ServerConnection {
    * HTTP error; tool calls are not, since they may have run.
    */
   private async withClient<T>(
-    run: (client: Client) => Promise<T>,
+    run: (client: McpClient) => Promise<T>,
     readOnly = false
   ): Promise<T> {
     for (let attempt = 1; ; attempt += 1) {
@@ -401,7 +426,7 @@ export class ServerConnection {
           continue;
         }
 
-        if (attempt === 1 && this.era === "legacy" && isSessionExpired(error)) {
+        if (attempt === 1 && isSessionExpired(error)) {
           // A 2025-era server that forgot the session (restart, deploy) did not run the request, so
           // retry once on a new session. Its other requests in flight get the same 404 and retry
           // the same way.
@@ -426,7 +451,7 @@ export class ServerConnection {
   }
 
   /** One request on `client` settled; a retired client closes after its last. */
-  private settle(client: Client): void {
+  private settle(client: McpClient): void {
     const left = (this.inFlight.get(client) ?? 0) - 1;
 
     if (left > 0) {
@@ -471,7 +496,7 @@ export class ServerConnection {
    * Stop handing `client` to new requests. It closes once its requests in flight settle, so a
    * challenge or a reconnect does not fail calls whose tools may already have run.
    */
-  private retire(client: Client): void {
+  private retire(client: McpClient): void {
     if (this.client === client) {
       this.client = undefined;
     }
@@ -481,7 +506,7 @@ export class ServerConnection {
     }
   }
 
-  private closeClient(client: Client): void {
+  private closeClient(client: McpClient): void {
     const closing = client.close().catch(ignore);
 
     this.closing.add(closing);
@@ -490,22 +515,50 @@ export class ServerConnection {
     });
   }
 
-  private async open(): Promise<Client> {
+  private async open(): Promise<McpClient> {
     this.state = "connecting";
     this.changed();
 
-    const retries = isHttpConfig(this.entry.config)
-      ? CONNECT_RETRY_DELAYS_MS
-      : [];
+    const http = isHttpConfig(this.entry.config);
+    const preference = this.entry.config.protocol ?? "auto";
+    const retries = http ? CONNECT_RETRY_DELAYS_MS : [];
 
-    for (let attempt = 0; ; attempt += 1) {
+    let protocol: McpProtocolMode =
+      preference === "modern" ? MODERN_PROTOCOL_VERSION : "auto";
+
+    // Set once a stdio server was started again with 2026-07-28; reported if that fails too.
+    let rejected: McpInitializeRejectedError | undefined;
+
+    for (let attempt = 0; ;) {
       try {
-        return await this.connectWithVerdict();
+        return await this.connectOnce(
+          protocol,
+          rejected === undefined ? undefined : RESTART_CONNECT_TIMEOUT_MS
+        );
       } catch (error) {
+        // A stdio server that only speaks 2026-07-28 may exit after rejecting `initialize`, or refuse
+        // `server/discover` on that process; start it once more with that revision. Not after a
+        // timeout: such a server ignores requests it does not know.
+        if (
+          preference === "auto" &&
+          !http &&
+          rejected === undefined &&
+          error instanceof McpInitializeRejectedError &&
+          !(error.discoverError instanceof McpTimeoutError) &&
+          !this.closed
+        ) {
+          rejected = error;
+          protocol = MODERN_PROTOCOL_VERSION;
+          continue;
+        }
+
+        const reported = rejected ?? error;
         const delay = retries[attempt];
 
+        attempt += 1;
+
         if (this.closed || delay === undefined || !isTransientError(error)) {
-          throw this.connectFailed(error);
+          throw this.connectFailed(reported);
         }
 
         await sleep(delay, undefined, { signal: this.shutdown.signal }).catch(
@@ -513,99 +566,67 @@ export class ServerConnection {
         );
 
         if (this.closed) {
-          throw this.connectFailed(error);
+          throw this.connectFailed(reported);
         }
       }
     }
   }
 
-  /** Connect with the remembered era verdict; when that fails, probe again. */
-  private async connectWithVerdict(): Promise<Client> {
-    const preference = this.entry.config.protocol ?? "auto";
+  private createClient(
+    protocol: McpProtocolMode,
+    connectTimeoutMs: number | undefined
+  ): McpClient {
+    const { cwd, log, clientInfo } = this.options;
 
-    const { verdicts } = this.options;
-
-    const prior =
-      preference === "auto" ? verdicts?.store.prior(verdicts.key) : undefined;
-
-    if (prior === undefined) {
-      return await this.connectOnce(undefined);
-    }
-
-    try {
-      return await this.connectOnce(prior);
-    } catch (error) {
-      if (this.closed || this.signInChallenge(error) !== undefined) {
-        throw error;
-      }
-
-      verdicts?.store.forget(verdicts.key);
-
-      return await this.connectOnce(undefined);
-    }
-  }
-
-  private createClient(): Client {
-    const negotiation = versionNegotiation(
-      this.entry.config.protocol ?? "auto",
-      !isHttpConfig(this.entry.config)
-    );
-
-    const { cwd } = this.options;
-
-    const client: Client = new Client(this.options.clientInfo, {
-      ...(cwd === undefined ? {} : { capabilities: { roots: {} } }),
-      ...(negotiation === undefined ? {} : { versionNegotiation: negotiation }),
-      listChanged: {
-        tools: {
-          onChanged: (error, tools) => {
-            this.toolsChanged(client, error, tools);
-          },
-        },
-      },
+    const client = new McpClient({
+      ...clientInfo,
+      protocol,
+      requestTimeoutMs: this.timeoutMs,
+      ...(connectTimeoutMs === undefined
+        ? {}
+        : { connectTimeoutMs: Math.min(connectTimeoutMs, this.timeoutMs) }),
+      ...(cwd === undefined
+        ? {}
+        : {
+            roots: [{ uri: pathToFileURL(cwd).href, name: path.basename(cwd) }],
+          }),
+      // Servers on 2026-07-28 send log messages only for requests that ask for them.
+      ...(log === undefined ? {} : { logLevel: "info" as const }),
     });
 
-    if (cwd !== undefined) {
-      const root = { uri: pathToFileURL(cwd).href, name: path.basename(cwd) };
-
-      client.setRequestHandler("roots/list", () => ({ roots: [root] }));
-    }
-
-    const { log } = this.options;
-
     if (log !== undefined) {
-      client.setNotificationHandler("notifications/message", (notification) => {
-        log.write(this.name, notification.params);
+      client.onNotification("notifications/message", (params) => {
+        log.write(this.name, params);
       });
     }
+
+    client.onNotification("notifications/tools/list_changed", () => {
+      void this.refreshTools(client);
+    });
 
     return client;
   }
 
-  private async listTools(client: Client): Promise<Tool[]> {
-    // The SDK returns no tools for servers without the tools capability too, but logs to the
-    // console, which pi's terminal would show.
-    if (client.getServerCapabilities()?.tools === undefined) {
+  private async listTools(client: McpClient): Promise<Tool[]> {
+    // Servers without the tools capability (prompts or resources only) do not answer tools/list.
+    if (client.serverCapabilities?.tools === undefined) {
       return [];
     }
 
-    const result = await client.listTools(undefined, {
-      timeout: this.timeoutMs,
+    return await client.listTools({
+      timeoutMs: this.timeoutMs,
       signal: this.shutdown.signal,
     });
-
-    return result.tools;
   }
 
-  private connected(client: Client, tools: Tool[]): void {
-    const instructions = client.getInstructions()?.trim() ?? "";
+  private connected(client: McpClient, tools: Tool[]): void {
+    const instructions = client.instructions?.trim() ?? "";
 
     this.client = client;
     this.tools = tools;
-    this.hasResources = client.getServerCapabilities()?.resources !== undefined;
+    this.hasResources = client.serverCapabilities?.resources !== undefined;
     this.instructions = instructions === "" ? undefined : instructions;
-    this.era = client.getProtocolEra();
-    this.protocolVersion = client.getNegotiatedProtocolVersion();
+    this.protocolVersion = client.protocolVersion;
     this.state = "connected";
     this.error = undefined;
     this.options.onTools?.(this);
@@ -613,9 +634,10 @@ export class ServerConnection {
   }
 
   private async connectOnce(
-    prior: PriorDiscovery | undefined
-  ): Promise<Client> {
-    const client = this.createClient();
+    protocol: McpProtocolMode,
+    connectTimeoutMs: number | undefined
+  ): Promise<McpClient> {
+    const client = this.createClient(protocol, connectTimeoutMs);
     let closing: Promise<void> | undefined;
 
     const closeClient = (): void => {
@@ -628,22 +650,28 @@ export class ServerConnection {
     try {
       const transport = createTransport(this.entry, {
         cwd: this.options.cwd,
-        auth: this.options.auth?.provider,
+        auth: this.auth,
         fetch: this.options.fetch,
+        onStderr: (text) => {
+          this.stderrTail = (this.stderrTail + text).slice(-STDERR_TAIL_CHARS);
+          this.options.log?.writeStderr(this.name, text);
+        },
       });
 
-      if (transport instanceof StdioClientTransport) {
-        this.collectStderr(transport);
+      await client.connect(transport);
+
+      if (
+        this.entry.config.protocol === "legacy" &&
+        client.protocolVersion === MODERN_PROTOCOL_VERSION
+      ) {
+        throw new Error(
+          `The server speaks only ${MODERN_PROTOCOL_VERSION}, and the config asks for the 2025 protocol`
+        );
       }
 
-      await client.connect(transport, {
-        signal: this.shutdown.signal,
-        timeout: this.timeoutMs,
-        ...(prior === undefined ? {} : { prior }),
+      client.onClose(() => {
+        this.disconnected(client, "Connection closed");
       });
-      client.onclose = () => {
-        this.handleClose(client);
-      };
 
       const tools = await this.listTools(client);
 
@@ -651,25 +679,18 @@ export class ServerConnection {
         throw new Error("shut down while connecting");
       }
 
-      if (
-        prior === undefined &&
-        (this.entry.config.protocol ?? "auto") === "auto"
-      ) {
-        const discover = client.getDiscoverResult();
-
-        this.options.verdicts?.store.record(
-          this.options.verdicts.key,
-          discover === undefined
-            ? { kind: "legacy" }
-            : { kind: "modern", discover }
-        );
+      if (client.connectionState !== "connected") {
+        throw new Error("connection closed during setup");
       }
 
       this.connected(client, tools);
       await this.listSkills(client);
 
-      if (this.era === "modern") {
-        void this.watchSubscription(client, client.autoOpenedSubscription);
+      if (
+        this.era === "modern" &&
+        client.serverCapabilities?.tools?.listChanged === true
+      ) {
+        void this.watchToolChanges(client);
       }
 
       return client;
@@ -681,15 +702,6 @@ export class ServerConnection {
     } finally {
       this.shutdown.signal.removeEventListener("abort", closeClient);
     }
-  }
-
-  private collectStderr(transport: StdioClientTransport): void {
-    transport.stderr?.on("data", (chunk: Buffer | string) => {
-      const text = chunk.toString();
-
-      this.stderrTail = (this.stderrTail + text).slice(-STDERR_TAIL_CHARS);
-      this.options.log?.writeStderr(this.name, text);
-    });
   }
 
   private withStderr(message: string): string {
@@ -718,7 +730,7 @@ export class ServerConnection {
   }
 
   /** The client stopped serving: the next call reconnects; until then the state shows why. */
-  private disconnected(client: Client, reason: string): void {
+  private disconnected(client: McpClient, reason: string): void {
     if (this.client !== client || this.closed) {
       return;
     }
@@ -729,25 +741,23 @@ export class ServerConnection {
     this.changed();
   }
 
-  private handleClose(client: Client): void {
-    this.disconnected(client, "Connection closed");
-  }
-
-  private toolsChanged(
-    client: Client,
-    error: Error | null,
-    tools: Tool[] | null
-  ): void {
+  private async refreshTools(client: McpClient): Promise<void> {
     if (this.client !== client || this.closed) {
       return;
     }
 
-    if (error !== null) {
-      this.error = `Failed to refresh tools: ${error.message}`;
-    } else if (tools !== null) {
+    try {
+      const tools = await this.listTools(client);
+
+      if (this.client !== client || this.closed) {
+        return;
+      }
+
       this.tools = tools;
       this.options.onTools?.(this);
       void this.listSkills(client);
+    } catch (error) {
+      this.error = `Failed to refresh tools: ${errorMessage(error)}`;
     }
 
     this.changed();
@@ -757,7 +767,7 @@ export class ServerConnection {
    * List the skills on `client`. A failure leaves the last listing in place and does not fail the
    * connection, since its tools still work; a listing that a newer one overtook is dropped.
    */
-  private async listSkills(client: Client): Promise<void> {
+  private async listSkills(client: McpClient): Promise<void> {
     this.skillListings += 1;
 
     const listing = this.skillListings;
@@ -765,12 +775,10 @@ export class ServerConnection {
     let failure = "";
 
     try {
-      ({ skills: listed } = await new SkillsClient(client, {
-        skipInvalid: true,
-      }).list(undefined, {
-        timeout: this.timeoutMs,
+      listed = await listSkills(client, {
+        timeoutMs: this.timeoutMs,
         signal: this.shutdown.signal,
-      }));
+      });
     } catch (error) {
       failure = errorMessage(error);
     }
@@ -794,7 +802,7 @@ export class ServerConnection {
   }
 
   /** Put an entry `readSkill` fetched again in place of the listed one. */
-  private skillRefreshed(client: Client, skill: Skill): void {
+  private skillRefreshed(client: McpClient, skill: Skill): void {
     const index = this.skills.findIndex((listed) => listed.uri === skill.uri);
 
     if (index === -1 || this.client !== client || this.closed) {
@@ -807,53 +815,63 @@ export class ServerConnection {
   }
 
   /**
-   * On the 2026-07-28 era change notifications arrive on a `subscriptions/listen` stream, which
-   * the SDK does not reopen when it drops; reopen it, then list the tools to catch missed changes.
-   * When it cannot be reopened, the connection counts as dropped, so the next call reconnects.
+   * Servers on 2026-07-28 send tool list changes only on a `subscriptions/listen` stream. Keep one
+   * open while `client` is the connection, reopen it when it ends, and list the tools after
+   * reopening, since changes in between were missed. When it keeps ending, the connection counts as
+   * dropped, so the next call reconnects.
    */
-  private async watchSubscription(
-    client: Client,
-    subscription: McpSubscription | undefined
-  ): Promise<void> {
-    if (
-      subscription === undefined ||
-      (await subscription.closed) !== "remote"
-    ) {
-      return;
-    }
+  private async watchToolChanges(client: McpClient): Promise<void> {
+    const current = (): boolean =>
+      this.client === client &&
+      !this.closed &&
+      client.connectionState === "connected";
 
-    let failure = "";
+    const lastDelay = RELISTEN_DELAYS_MS.at(-1) ?? 0;
+    let ends = 0;
+    let failure = "subscription ended";
 
-    for (const delay of RELISTEN_DELAYS_MS) {
-      await sleep(delay, undefined, { signal: this.shutdown.signal }).catch(
-        ignore
-      );
-
-      if (this.client !== client || this.closed) {
-        return;
-      }
+    for (let opened = 0; current(); opened += 1) {
+      const openedAt = Date.now();
 
       try {
-        const next = await client.listen(
+        const subscription = await client.listen(
           { toolsListChanged: true },
           { signal: this.shutdown.signal }
         );
 
-        const { tools } = await client.listTools(undefined, {
-          cacheMode: "refresh",
-          timeout: this.timeoutMs,
-        });
+        if (subscription.notifications.toolsListChanged !== true) {
+          subscription.close();
 
-        this.toolsChanged(client, null, tools);
-        void this.watchSubscription(client, next);
+          return;
+        }
 
-        return;
+        if (opened > 0) {
+          void this.refreshTools(client);
+        }
+
+        await subscription.closed;
       } catch (error) {
         failure = errorMessage(error);
       }
-    }
 
-    this.disconnected(client, `Change notifications stopped: ${failure}`);
-    await client.close().catch(ignore);
+      ends = Date.now() - openedAt > lastDelay ? 1 : ends + 1;
+
+      const delay = RELISTEN_DELAYS_MS[ends - 1];
+
+      if (!current()) {
+        return;
+      }
+
+      if (delay === undefined) {
+        this.disconnected(client, `Change notifications stopped: ${failure}`);
+        this.closeClient(client);
+
+        return;
+      }
+
+      await sleep(delay, undefined, { signal: this.shutdown.signal }).catch(
+        ignore
+      );
+    }
   }
 }

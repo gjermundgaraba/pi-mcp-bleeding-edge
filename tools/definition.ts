@@ -6,7 +6,7 @@ import type {
   ToolNamespace,
 } from "@earendil-works/pi-coding-agent";
 import { normalizeMcpInputSchema } from "@earendil-works/pi-mcp";
-import type { CallToolResult, Tool } from "@modelcontextprotocol/client";
+import type { CallToolResult, Tool } from "@earendil-works/pi-mcp";
 import type { TSchema } from "typebox";
 
 import { toPiExposure } from "../config/exposure.ts";

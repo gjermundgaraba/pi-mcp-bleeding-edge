@@ -4,7 +4,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { ServerConnection } from "../../connection/connection.ts";
-import { ProtocolVerdicts } from "../../connection/era.ts";
 import type { SignInPrompt } from "../../oauth/sign-in.ts";
 import { SessionAuth } from "../../session/auth.ts";
 import { fixtureEntry, temporaryDirectory } from "../fixtures/connection.ts";
@@ -61,10 +60,6 @@ const setUp = async (): Promise<{
     entry,
     cwd: dir,
     auth: auth.connectionAuth(entry),
-    verdicts: {
-      store: new ProtocolVerdicts(path.join(dir, "protocol.json")),
-      key: "fixture",
-    },
     log: undefined,
   });
 
@@ -99,7 +94,7 @@ describe("OAuth sign-in", () => {
 
     expect(browser.opened()).toBe(1);
     expect(connection.state).toBe("connected");
-    expect(connection.era).toBe("modern");
+    expect(connection.era).toBe("legacy");
     expect(oauth.tokenRequests()).toStrictEqual(["authorization_code"]);
   });
 

@@ -1,7 +1,6 @@
 import { appendFileSync, mkdirSync, renameSync, statSync } from "node:fs";
 import path from "node:path";
 
-import type { LoggingMessageNotificationParams } from "@modelcontextprotocol/client";
 import { z } from "zod";
 
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
@@ -20,10 +19,16 @@ const formatData = (data: unknown): string => {
   }
 };
 
+const logMessage = z.looseObject({
+  level: z.string(),
+  logger: z.string().optional(),
+  data: z.unknown(),
+});
+
 /** One `notifications/message` as a log line: `<time> [<server>] <level> <logger>: <message>`. */
 const formatLogLine = (
   server: string,
-  params: LoggingMessageNotificationParams,
+  params: z.infer<typeof logMessage>,
   now: Date = new Date()
 ): string => {
   const logger =
@@ -56,8 +61,13 @@ export class ServerLog {
     this.file = file;
   }
 
-  write(server: string, params: LoggingMessageNotificationParams): void {
-    this.append(formatLogLine(server, params));
+  /** Append the params of a `notifications/message`; others are ignored. */
+  write(server: string, params: unknown): void {
+    const message = logMessage.safeParse(params);
+
+    if (message.success) {
+      this.append(formatLogLine(server, message.data));
+    }
   }
 
   /** Append lines a stdio server wrote to stderr, where MCP 2026-07-28 moves server logging. */

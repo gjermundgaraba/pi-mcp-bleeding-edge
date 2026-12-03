@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { SkillVerificationError } from "@modelcontextprotocol/client/ext/skills";
-import type { Skill } from "@modelcontextprotocol/client/ext/skills";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { MODERN_PROTOCOL_VERSION } from "../../connection/era.ts";
+import { MODERN_PROTOCOL_VERSION } from "../../connection/connection.ts";
+import { SkillVerificationError } from "../../connection/skills.ts";
+import type { Skill } from "../../connection/skills.ts";
 import {
   connectFixture,
   eventually,
@@ -58,65 +58,64 @@ const cleanUp = async (): Promise<void> => {
 describe("ServerConnection over stdio", () => {
   afterEach(cleanUp);
 
-  it("negotiates 2026-07-28 with a v2 server and remembers the verdict", async () => {
+  it("starts with initialize, so a v2 server that speaks both eras gets 2025", async () => {
     const dir = directory();
 
-    const { connection, verdicts } = track(
+    const { connection } = track(
       connectFixture(dir, stdioFixture("stdio-modern.ts"))
     );
 
     await connection.getClient();
 
-    expect(connection.era).toBe("modern");
-    expect(connection.protocolVersion).toBe(MODERN_PROTOCOL_VERSION);
+    expect(connection.era).toBe("legacy");
     expect(connection.instructions).toBe(
       "Fixture tools for tests.\nSecond line."
     );
     expect(connection.tools.map((tool) => tool.name)).toContain("echo");
-    expect(verdicts.prior("fixture")?.kind).toBe("modern");
 
     const result = await connection.callTool("echo", { text: "hi" }, {});
 
     expect(textOf(result)).toBe("hi");
   });
 
-  it("falls back to the 2025 handshake with a 2025-only server", async () => {
+  it("speaks 2026-07-28 to a v2 server when the config pins modern", async () => {
     const dir = directory();
 
-    const { connection, verdicts } = track(
+    const { connection } = track(
+      connectFixture(dir, {
+        ...stdioFixture("stdio-modern.ts"),
+        protocol: "modern",
+      })
+    );
+
+    await connection.getClient();
+
+    expect(connection.era).toBe("modern");
+    expect(connection.protocolVersion).toBe(MODERN_PROTOCOL_VERSION);
+    expect(textOf(await connection.callTool("echo", { text: "hi" }, {}))).toBe(
+      "hi"
+    );
+  });
+
+  it("speaks 2025 to a 2025-only server", async () => {
+    const dir = directory();
+
+    const { connection } = track(
       connectFixture(dir, stdioFixture("stdio-legacy.ts"))
     );
 
     await connection.getClient();
 
     expect(connection.era).toBe("legacy");
-    expect(verdicts.prior("fixture")).toStrictEqual({ kind: "legacy" });
     expect(textOf(await connection.callTool("echo", { text: "old" }, {}))).toBe(
       "old"
     );
   });
 
-  it("probes again when a remembered modern verdict no longer holds", async () => {
-    const dir = directory();
-    const modern = track(connectFixture(dir, stdioFixture("stdio-modern.ts")));
-
-    await modern.connection.getClient();
-    await modern.connection.close();
-
-    const legacy = track(
-      connectFixture(dir, stdioFixture("stdio-legacy.ts"), modern.verdicts)
-    );
-
-    await legacy.connection.getClient();
-
-    expect(legacy.connection.era).toBe("legacy");
-    expect(legacy.verdicts.prior("fixture")).toStrictEqual({ kind: "legacy" });
-  });
-
   it("speaks the 2025 protocol to a v2 server when the config asks for legacy", async () => {
     const dir = directory();
 
-    const { connection, verdicts } = track(
+    const { connection } = track(
       connectFixture(dir, {
         ...stdioFixture("stdio-modern.ts"),
         protocol: "legacy",
@@ -126,7 +125,6 @@ describe("ServerConnection over stdio", () => {
     await connection.getClient();
 
     expect(connection.era).toBe("legacy");
-    expect(verdicts.prior("fixture")).toBeUndefined();
   });
 
   it("fails a server pinned to 2026-07-28 that speaks only 2025", async () => {
@@ -145,7 +143,13 @@ describe("ServerConnection over stdio", () => {
 
   it("lists the tools again when a 2026-07-28 server announces a change", async () => {
     const dir = directory();
-    const subject = track(connectFixture(dir, stdioFixture("stdio-modern.ts")));
+
+    const subject = track(
+      connectFixture(dir, {
+        ...stdioFixture("stdio-modern.ts"),
+        protocol: "modern",
+      })
+    );
 
     await subject.connection.getClient();
     await subject.connection.callTool("add-tool", { name: "later" }, {});
@@ -240,10 +244,13 @@ describe("ServerConnection over stdio", () => {
 describe("ServerConnection over Streamable HTTP", () => {
   afterEach(cleanUp);
 
-  it("negotiates 2026-07-28 with a v2 handler", async () => {
+  it("speaks 2026-07-28 to a v2 handler when the config pins modern", async () => {
     const dir = directory();
     const url = await server(startModernHttpServer);
-    const { connection } = track(connectFixture(dir, { url }));
+
+    const { connection } = track(
+      connectFixture(dir, { url, protocol: "modern" })
+    );
 
     await connection.getClient();
 
@@ -272,7 +279,8 @@ describe("ServerConnection over Streamable HTTP", () => {
   it("lists the tools again when a v2 handler publishes a change", async () => {
     const dir = directory();
     const url = await server(startModernHttpServer);
-    const subject = track(connectFixture(dir, { url }));
+
+    const subject = track(connectFixture(dir, { url, protocol: "modern" }));
 
     await subject.connection.getClient();
     await subject.connection.callTool("add-tool", { name: "later" }, {});
@@ -283,15 +291,14 @@ describe("ServerConnection over Streamable HTTP", () => {
     expect(subject.connection.era).toBe("modern");
   });
 
-  it("falls back to a sessionful 2025-only server", async () => {
+  it("speaks 2025 to a sessionful 2025-only server", async () => {
     const dir = directory();
     const url = await server(startLegacyHttpServer);
-    const { connection, verdicts } = track(connectFixture(dir, { url }));
+    const { connection } = track(connectFixture(dir, { url }));
 
     await connection.getClient();
 
     expect(connection.era).toBe("legacy");
-    expect(verdicts.prior("fixture")).toStrictEqual({ kind: "legacy" });
     expect(
       textOf(await connection.callTool("echo", { text: "kept" }, {}))
     ).toBe("kept");
@@ -336,8 +343,8 @@ describe("ServerConnection skills", () => {
   afterEach(cleanUp);
 
   it.each([
-    { era: "modern", protocol: "auto" },
-    { era: "legacy", protocol: "legacy" },
+    { era: "modern", protocol: "modern" },
+    { era: "legacy", protocol: "auto" },
   ] as const)(
     "lists, reads verified, and refreshes a changed skill on the $era era",
     async ({ era, protocol }) => {

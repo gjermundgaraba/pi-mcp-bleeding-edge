@@ -1,6 +1,6 @@
 /**
- * The extension's MCP client without pi's session: one server's connection, with protocol era
- * negotiation, reconnects, sign-in detection, and verified skill reads, and the conversion of its
+ * The extension's MCP client without pi's session: one server's connection on pi-mcp's `McpClient`,
+ * with protocol negotiation, reconnects, sign-in detection, and verified skill reads, and the conversion of its
  * results to model content. For hosts that manage their own servers and credentials, such as a
  * pi-durable app.
  */
@@ -11,15 +11,21 @@ export type {
   ConnectionAuth,
   ConnectionOptions,
   ConnectionState,
+  ProtocolEra,
   ServerTarget,
   ToolArguments,
 } from "./connection/connection.ts";
 
-export { MODERN_PROTOCOL_VERSION, ProtocolVerdicts } from "./connection/era.ts";
+export { MODERN_PROTOCOL_VERSION } from "./connection/connection.ts";
 
-export { SkillVerificationError } from "@modelcontextprotocol/client/ext/skills";
+export { SkillVerificationError } from "./connection/skills.ts";
 
-export type { Skill, SkillFile } from "@modelcontextprotocol/client/ext/skills";
+export type {
+  Skill,
+  SkillFile,
+  SkillResource,
+  SkillVerificationReason,
+} from "./connection/skills.ts";
 
 export { SignInRequiredError } from "./oauth/errors.ts";
 
@@ -48,7 +54,10 @@ export {
 } from "@earendil-works/pi-mcp";
 
 export type {
+  CallToolResult,
+  ContentBlock,
   LimitedMcpContent,
   McpModelContentOptions,
   McpOutputSaver,
+  Tool,
 } from "@earendil-works/pi-mcp";

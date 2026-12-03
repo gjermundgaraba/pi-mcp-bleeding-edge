@@ -8,7 +8,6 @@ export interface McpPaths {
   readonly globalConfig: string;
   /** One credentials file per OAuth server. */
   readonly credentials: string;
-  readonly protocolVerdicts: string;
   readonly log: string;
   /** The project `mcp.json` of `cwd`, read only for trusted projects. */
   readonly projectConfig: (cwd: string) => string;
@@ -20,7 +19,6 @@ export const mcpPaths = (agentDir: string = getAgentDir()): McpPaths => {
   return {
     globalConfig: path.join(agentDir, "mcp.json"),
     credentials: path.join(data, "auth"),
-    protocolVerdicts: path.join(data, "protocol.json"),
     log: path.join(data, "mcp.log"),
     projectConfig: (cwd) => path.join(cwd, CONFIG_DIR_NAME, "mcp.json"),
   };

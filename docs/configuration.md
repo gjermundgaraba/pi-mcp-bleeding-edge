@@ -8,17 +8,15 @@ Every server entry accepts `protocol`:
 
 | Value | Behavior |
 | --- | --- |
-| `auto` (default) | Probe with `server/discover`; speak 2026-07-28 when the server offers it, otherwise the 2025 `initialize` handshake. |
+| `auto` (default) | The 2025 `initialize` handshake first; 2026-07-28 only for servers that reject it, as in pi's built-in support. A stdio server that exits after rejecting it is started once more on 2026-07-28. |
 | `modern`, or pi's `2026-07-28` | 2026-07-28 only. Servers that do not offer it fail to connect. |
-| `legacy` | The 2025 `initialize` handshake, without a probe. |
+| `legacy` | As `auto`, but a server that speaks only 2026-07-28 fails to connect. |
 
-Pi's built-in support accepts only `auto` and `2026-07-28`, and its `auto` works the other way round: it sends `initialize` first and switches to 2026-07-28 only for servers that reject it, so a server that speaks both stays on its 2025 revision. `modern` and `legacy` make the entry invalid for pi's built-in support and `pi mcp`.
-
-`auto` remembers each server's answer for a day in `<agent dir>/data/mcp-bleeding-edge/protocol.json`, so later connections skip the probe. A remembered 2026-07-28 answer that no longer holds is probed again at once. On stdio the SDK probes on a short-lived second process; a 2025 server that ignores the probe costs up to ten seconds once a day. Set `legacy` for such servers.
+A server that speaks both revisions stays on 2025 under `auto`; set `modern` to use 2026-07-28 with it. `modern` and `legacy` make the entry invalid for pi's built-in support and `pi mcp`.
 
 `/mcp`, and its plain-text status outside the TUI, show the negotiated protocol version of each connected server.
 
-On 2026-07-28 connections, tool list changes arrive on a `subscriptions/listen` stream, which the extension reopens when it drops and then lists the tools again. Requests carry the per-request `_meta` envelope, list results honor the server's cache hints, and servers that need the session's root get it inside the request that asks (multi round-trip requests).
+On 2026-07-28 connections, tool list changes arrive on a `subscriptions/listen` stream, which the extension reopens when it drops and then lists the tools again. Requests carry the per-request `_meta` envelope, and servers that need the session's root get it inside the request that asks (multi round-trip requests).
 
 ## Sign-in
 
@@ -33,5 +31,4 @@ Credentials are stored in `<agent dir>/data/mcp-bleeding-edge/auth/`, one file p
 ## Differences from the built-in support
 
 - `pi mcp add`, `list`, `login`, and `logout` are shell commands of pi's built-in support: they edit the same `mcp.json`, but `pi mcp login` stores credentials this extension does not read. Sign in with `/mcp` instead.
-- Stopping a stdio server closes its stdin, then sends SIGTERM and SIGKILL to the server process, as the SDK does, rather than to its whole process group.
 - Elicitation and sampling requests are not offered to servers, as in the built-in support.

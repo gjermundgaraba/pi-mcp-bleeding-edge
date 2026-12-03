@@ -1,30 +1,24 @@
 import path from "node:path";
 
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import {
+  StdioTransport,
+  StreamableHttpTransport,
+} from "@earendil-works/pi-mcp";
 import type {
   AuthProvider,
-  FetchLike,
-  OAuthClientProvider,
-  Transport,
-} from "@modelcontextprotocol/client";
-import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+  McpFetch,
+  McpTransport,
+} from "@earendil-works/pi-mcp";
 
 import { isHttpConfig } from "../config/schema.ts";
 import { expandHome, resolveConfigValues } from "../config/values.ts";
 import type { ServerTarget } from "./connection.ts";
 
-const inheritedEnvironment = (): Record<string, string> =>
-  Object.fromEntries(
-    Object.entries(process.env).flatMap(([key, value]) =>
-      value === undefined ? [] : [[key, value]]
-    )
-  );
-
 /**
- * Streamable HTTP for `url` servers, with resolved headers, the connection's auth provider and fetch;
- * a 403 asking for more scope is reported instead of re-authorizing, since sign-in is the user's.
- * Stdio for `command` servers, in pi's environment plus the resolved `env`, with `~` expanded
- * and a relative `cwd` resolved against `cwd`, or the process's directory without one.
+ * Streamable HTTP for `url` servers, with resolved headers, the connection's auth provider and fetch.
+ * Stdio for `command` servers, in pi's environment plus the resolved `env`, with `~` expanded and a
+ * relative `cwd` resolved against `cwd`, or the process's directory without one; `onStderr` gets
+ * what the server writes to stderr.
  */
 export const createTransport = (
   entry: ServerTarget,
@@ -32,38 +26,37 @@ export const createTransport = (
     cwd,
     auth,
     fetch,
+    onStderr,
   }: {
     readonly cwd: string | undefined;
-    readonly auth: AuthProvider | OAuthClientProvider | undefined;
-    readonly fetch: FetchLike | undefined;
+    readonly auth: AuthProvider | undefined;
+    readonly fetch: McpFetch | undefined;
+    readonly onStderr: (text: string) => void;
   }
-): Transport => {
+): McpTransport => {
   const { config, name } = entry;
 
   if (isHttpConfig(config)) {
-    const headers = resolveConfigValues(
-      config.headers,
-      (key) => `MCP server "${name}" header "${key}"`
-    );
-
-    return new StreamableHTTPClientTransport(new URL(config.url), {
-      requestInit: { headers },
-      onInsufficientScope: "throw",
+    return new StreamableHttpTransport({
+      url: config.url,
+      headers: resolveConfigValues(
+        config.headers,
+        (key) => `MCP server "${name}" header "${key}"`
+      ),
       ...(auth === undefined ? {} : { authProvider: auth }),
       ...(fetch === undefined ? {} : { fetch }),
     });
   }
 
-  const env = resolveConfigValues(
-    config.env,
-    (key) => `MCP server "${name}" env "${key}"`
-  );
-
-  return new StdioClientTransport({
+  return new StdioTransport({
     command: expandHome(config.command),
     args: (config.args ?? []).map(expandHome),
     cwd: path.resolve(cwd ?? "", expandHome(config.cwd ?? ".")),
-    env: { ...inheritedEnvironment(), ...env },
+    env: resolveConfigValues(
+      config.env,
+      (key) => `MCP server "${name}" env "${key}"`
+    ),
     stderr: "pipe",
+    onStderr,
   });
 };

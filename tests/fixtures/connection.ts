@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 import type { ServerEntry } from "../../config/load.ts";
 import { parseServerConfig } from "../../config/schema.ts";
 import { ServerConnection } from "../../connection/connection.ts";
-import { ProtocolVerdicts } from "../../connection/era.ts";
 import { ServerLog } from "../../log.ts";
 
 /** The path of a fixture file. */
@@ -57,7 +56,6 @@ export const fixtureEntry = (raw: unknown): ServerEntry => {
 /** A connection to a fixture server, with what it reported. */
 export interface ConnectionUnderTest {
   readonly connection: ServerConnection;
-  readonly verdicts: ProtocolVerdicts;
   readonly logFile: string;
   readonly toolListings: string[][];
   /** The skill URIs of each listing `onSkills` reported. */
@@ -66,10 +64,7 @@ export interface ConnectionUnderTest {
 
 export const connectFixture = (
   dir: string,
-  raw: unknown,
-  verdicts: ProtocolVerdicts = new ProtocolVerdicts(
-    path.join(dir, "protocol.json")
-  )
+  raw: unknown
 ): ConnectionUnderTest => {
   const logFile = path.join(dir, "mcp.log");
   const toolListings: string[][] = [];
@@ -80,7 +75,6 @@ export const connectFixture = (
     entry: fixtureEntry(raw),
     cwd: dir,
     auth: undefined,
-    verdicts: { store: verdicts, key: "fixture" },
     log: new ServerLog(logFile),
     onTools: (current) => {
       toolListings.push(current.tools.map((tool) => tool.name));
@@ -91,7 +85,7 @@ export const connectFixture = (
     onChange: () => undefined,
   });
 
-  return { connection, verdicts, logFile, toolListings, skillListings };
+  return { connection, logFile, toolListings, skillListings };
 };
 
 /** Poll `check` until it holds, failing after `timeoutMs`. */
